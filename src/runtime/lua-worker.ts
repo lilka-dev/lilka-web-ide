@@ -40,6 +40,7 @@ self.onmessage = async (event: MessageEvent<HostMessage>) => {
                 onPrint: (text) => post({ type: 'print', text }),
                 // WebAudio у воркері недоступний, тому звук грає головний потік
                 onSound: (event) => post({ type: 'sound', event }),
+                onAudio: (event) => post({ type: 'audio', event }),
                 onFileWrite: (path, data) => post({ type: 'file-write', path, data }),
                 // Синхронний XHR дозволений лише у воркері — тому транспорт підключається тут
                 httpTransport: createXhrTransport(() => httpProxy),

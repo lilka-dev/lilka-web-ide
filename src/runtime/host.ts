@@ -12,6 +12,7 @@ import { Framebuffer } from '../emulator/framebuffer.ts';
 import type { Controller } from '../emulator/controller.ts';
 import type { FontJson } from '../emulator/font.ts';
 import { BuzzerAudio } from './buzzer-audio.ts';
+import { SpeakerAudio } from './speaker-audio.ts';
 import { Vfs, PERSISTENT_MOUNTS } from '../emulator/vfs.ts';
 import { detectFormat, readPngSize } from '../emulator/image-loader.ts';
 import {
@@ -54,6 +55,11 @@ export class LuaHost {
     private lastProgressFrame = -1;
     private lastProgressAt = 0;
     private readonly buzzer = new BuzzerAudio();
+    /**
+     * Динамік. Коли трек дограє сам, він знімає ознаку відтворення у спільній
+     * пам'яті — так само, як задача плеєра на залізі ставить `finished`.
+     */
+    private readonly speaker = new SpeakerAudio(() => this.clearAudioActive());
 
     /**
      * Віртуальна карта пам'яті. Живе тут, а не у воркері, бо IndexedDB
@@ -92,6 +98,17 @@ export class LuaHost {
     private setState(state: LuaHostState): void {
         this.state = state;
         this.events.onStateChange(state);
+    }
+
+    /** Знімає ознаку відтворення динаміка. Викликає сам динамік, коли трек дограв. */
+    private clearAudioActive(): void {
+        if (this.memory) Atomics.store(this.memory.control, CTRL.AUDIO_ACTIVE, 0);
+    }
+
+    /** Негайна тиша динаміка разом зі скиданням ознаки — при зупинці чи завершенні. */
+    private silenceAudio(): void {
+        this.speaker.silence();
+        this.clearAudioActive();
     }
 
     /** Створює воркер і завантажує в нього шрифти. Викликається один раз. */
@@ -140,6 +157,9 @@ export class LuaHost {
             case 'sound':
                 this.buzzer.handle(message.event);
                 break;
+            case 'audio':
+                this.speaker.handle(message.event);
+                break;
             case 'file-write':
                 this.vfs.write(message.path, message.data);
                 void this.persist();
@@ -150,11 +170,13 @@ export class LuaHost {
                 break;
             case 'error':
                 this.buzzer.silence();
+                this.silenceAudio();
                 this.events.onError(message.message);
                 this.setState('ready');
                 break;
             case 'finished':
                 this.buzzer.silence();
+                this.silenceAudio();
                 this.setState('ready');
                 break;
         }
@@ -250,6 +272,7 @@ export class LuaHost {
         Atomics.store(control, CTRL.SKIPPED, 0);
         Atomics.store(control, CTRL.READY_INDEX, -1);
         Atomics.store(control, CTRL.PRESENTED, 0);
+        this.silenceAudio();
         this.lastFrameSeen = -1;
         this.lastProgressFrame = -1;
         this.lastProgressAt = performance.now();
@@ -270,6 +293,7 @@ export class LuaHost {
         if (!this.worker || !this.memory) return;
         this.setState('stopping');
         this.buzzer.silence();
+        this.silenceAudio();
         Atomics.store(this.memory.control, CTRL.RUNNING, 0);
         Atomics.notify(this.memory.control, CTRL.SLEEP);
         this.worker.postMessage({ type: 'stop' });
@@ -285,6 +309,7 @@ export class LuaHost {
         this.worker?.terminate();
         this.worker = null;
         this.buzzer.silence();
+        this.silenceAudio();
         this.setState('idle');
         this.events.onError(reason);
         await this.start(fonts);

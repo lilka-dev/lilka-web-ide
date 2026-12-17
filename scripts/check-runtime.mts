@@ -208,11 +208,13 @@ async function runWithVfs(scriptPath: string, code: string, files: Array<[string
     );
 }
 
-// 11. Покриття API рахується
+// 11. Покриття API рахується. Усе в межах задуманого реалізовано, заглушок
+//     більше немає — тож перевіряємо саме цей факт, а не їхню кількість.
 {
     const { coverage } = await runScript('');
     ok(coverage.implemented.length > 40, `реалізованих прив'язок: ${coverage.implemented.length}`);
-    ok(coverage.stubs.length > 0, 'заглушки обліковуються окремо');
+    ok(coverage.implemented.includes('audio.play'), 'audio.play реалізовано, а не заглушка');
+    ok(!coverage.stubs.includes('audio.play'), 'audio.play не серед заглушок');
 }
 
 // 12. Зупинка ззовні: прапорець RUNNING виводить цикл із роботи.
@@ -803,6 +805,65 @@ async function runWithVfs(scriptPath: string, code: string, files: Array<[string
         lines[5] ===
             'Очікується 2 аргументи, отримано 1\tОчікується 1 аргумент, отримано 0\tОчікується 5 аргументів, отримано 1',
         `wifi: перевірка кількості аргументів: "${lines[5]}"`,
+    );
+}
+
+// 28. Динамік: load_audio і audio.* відтворюють поведінку AudioPlayer прошивки.
+//     Декодування й справжнє відтворення — справа головного потоку; під Node
+//     перевіряється синхронний стан (is_playing, get_volume) і черга команд.
+{
+    const memory = createSharedMemory(W, H);
+    const output: string[] = [];
+    const events: string[] = [];
+    const runtime = new LuaRuntime({
+        memory,
+        fonts,
+        statusBarHeight: profile.canvas.statusBarHeight,
+        defaultFont: board.defaultFont,
+        onPrint: (t) => output.push(t),
+        onAudio: (event) => events.push(event.kind),
+    });
+    await runtime.prepare();
+    runtime.loadFiles('/sd/гра/main.lua', [
+        ['/sd/гра/beep.wav', new Uint8Array([1, 2, 3, 4])],
+        ['/sd/гра/music.mod', new Uint8Array([5, 6, 7])],
+    ]);
+    const result = runtime.run(`
+        print(audio.get_volume(), audio.is_playing())
+        local s = resources.load_audio("beep.wav")
+        print(s.type, s.size)
+        print(resources.load_audio("music.mod").type)
+        audio.play(s)
+        print(audio.is_playing(), audio.get_volume())
+        audio.set_volume(2.5)
+        print(audio.get_volume())
+        audio.pause()
+        print(audio.is_playing())
+        audio.resume()
+        print(audio.is_playing())
+        audio.stop()
+        print(audio.is_playing())
+        print(select(2, pcall(resources.load_audio, "song.ogg")))
+    `);
+    const active = Atomics.load(memory.control, CTRL.AUDIO_ACTIVE);
+    runtime.close();
+    ok(result.reason !== 'error', `динамік: скрипт без помилок: ${result.message ?? ''}`);
+    ok(output[0] === '-1.0\tfalse', `до відтворення gain -1 і не грає: "${output[0]}"`);
+    ok(output[1] === 'wav\t4', `load_audio: тип за розширенням і розмір: "${output[1]}"`);
+    ok(output[2] === 'mod', `.mod завантажується як на залізі (звук у браузері — окремий крок): "${output[2]}"`);
+    ok(output[3] === 'true\t1.0', `одразу після play: грає, gain системний 1.0: "${output[3]}"`);
+    ok(output[4] === '2.5', `set_volume під час відтворення діє (діапазон 0..4): "${output[4]}"`);
+    ok(output[5] === 'false', `на паузі is_playing = false: "${output[5]}"`);
+    ok(output[6] === 'true', `після resume знову грає: "${output[6]}"`);
+    ok(output[7] === 'false', `після stop не грає: "${output[7]}"`);
+    ok(
+        (output[8] ?? '').includes('song.ogg') && (output[8] ?? '').includes('Непідтримуваний формат'),
+        `.ogg відхиляється на завантаженні, як на залізі: "${output[8]}"`,
+    );
+    ok(active === 0, 'після stop ознаку відтворення у спільній пам\'яті знято');
+    ok(
+        events.join(',') === 'play,gain,pause,resume,stop',
+        `назовні йдуть ті самі команди по черзі: "${events.join(',')}"`,
     );
 }
 

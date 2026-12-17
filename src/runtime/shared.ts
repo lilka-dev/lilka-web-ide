@@ -36,6 +36,13 @@ export const CTRL = {
      * зависання програми.
      */
     NETWORK: 12,
+    /**
+     * 1, поки динамік відтворює файл. Воркер виставляє 1 одразу на `audio.play`
+     * (бо на залізі `AudioPlayer::play` вмикає `playing` синхронно), а головний
+     * потік скидає в 0, коли трек дограв сам, бо тривалість знає лише він —
+     * декодування файлу асинхронне. `audio.is_playing` читає саме це слово.
+     */
+    AUDIO_ACTIVE: 13,
     /** Час останнього кадру у воркері, мс — для сторожового таймера. */
     HEARTBEAT: 9,
     /** Скільки інструкцій Lua виконано (лічильник з debug.sethook). */
@@ -108,12 +115,26 @@ export type SoundEvent =
     | { kind: 'melody'; tones: Array<{ frequency: number; size: number }>; tempo: number }
     | { kind: 'stop' };
 
+/**
+ * Подія динаміка. Відтворення файлів (`AudioPlayer` прошивки) живе в головному
+ * потоці, бо WebAudio у воркері немає. `gain` — коефіцієнт 0..4, як
+ * `AudioOutput::SetGain`, а не гучність 0..100. `format` — тип за розширенням
+ * ("mod"/"wav"/"mp3"/"aac"/"flac"), поки що лише для майбутнього декодера MOD.
+ */
+export type AudioEvent =
+    | { kind: 'play'; bytes: Uint8Array; format: string; gain: number }
+    | { kind: 'gain'; gain: number }
+    | { kind: 'pause' }
+    | { kind: 'resume' }
+    | { kind: 'stop' };
+
 /** Повідомлення воркера до головного потоку. */
 export type WorkerMessage =
     | { type: 'ready' }
     | { type: 'started' }
     | { type: 'print'; text: string }
     | { type: 'sound'; event: SoundEvent }
+    | { type: 'audio'; event: AudioEvent }
     | { type: 'file-write'; path: string; data: Uint8Array }
     /** http.execute не дістався сервера: CORS, http:// зі сторінки https://, проксі вимкнено. */
     | { type: 'network-blocked'; url: string; viaProxy: boolean }
