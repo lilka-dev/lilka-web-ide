@@ -1,15 +1,22 @@
 {
-  "generatedAt": "2026-11-06T13:57:40.734Z",
+  "generatedAt": "2026-12-17T13:11:49.536Z",
   "totals": {
     "functions": 181,
-    "implemented": 132,
-    "stubs": 1,
+    "implemented": 133,
+    "stubs": 0,
     "inScopeFunctions": 133,
-    "inScopeImplemented": 132
+    "inScopeImplemented": 133
   },
   "namespaces": [
     {
       "name": "alertUI",
+      "total": 7,
+      "done": 7,
+      "stub": 0,
+      "missing": []
+    },
+    {
+      "name": "audio",
       "total": 7,
       "done": 7,
       "stub": 0,
@@ -146,13 +153,6 @@
       "total": 9,
       "done": 9,
       "stub": 0,
-      "missing": []
-    },
-    {
-      "name": "audio",
-      "total": 7,
-      "done": 6,
-      "stub": 1,
       "missing": []
     },
     {

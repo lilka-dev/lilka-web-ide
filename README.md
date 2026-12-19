@@ -29,7 +29,7 @@ the firmware line by line, including quirks that look like bugs.
 - **Images** BMP and PNG, transforms, anchor point, transparent color
 - **File system** `/sd`, `/spiffs`, `/tmp` persisted between sessions —
   both firmware namespaces, `fs.*` and the older `sdcard.*`
-- **Sound** via WebAudio, with the same notes as the firmware
+- **Sound** via WebAudio: the buzzer with the firmware's notes, plus audio files (WAV, MP3, AAC, FLAC) through the speaker
 - **Buttons** from keyboard or mouse, with `just_pressed` semantics matching hardware
 - **Export to card** — as an archive or written straight into a folder
 - **Editor** with Lua syntax highlighting and autocompletion from 253 hints
@@ -37,10 +37,9 @@ the firmware line by line, including quirks that look like bugs.
 - **English and Ukrainian interface**, detected from the browser and switchable live
 - **Widgets** `alertUI`, `keyboardUI` (with a Ukrainian layout), `progressUI`
 
-Lua API coverage: **118 of 181 functions**; within scope — 118 of 119 (99%).
-Missing: `audio.play` — playing audio files.
-The rest of the gap is hardware namespaces that will never exist in a
-browser: `gpio`, `spi`, `wifi`, `mqtt`, and others.
+Lua API coverage: **133 of 181 functions**; within scope — 133 of 133 (100%).
+The gap to 181 is hardware namespaces that will never exist in a
+browser: `gpio`, `spi`, `i2c`, `pwm`, `mqtt`, and others.
 
 The best measure isn't the percentage — it's that real programs run without
 edits. Bundled as examples: **Asteroids**, with four modules via `require`

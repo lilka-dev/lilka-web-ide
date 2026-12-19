@@ -657,8 +657,8 @@ that's a bug in the emulator, not in the example.
 ## API coverage
 
 ```
-132 of 181 functions (73%)
-within scope: 132 of 133 (99%)
+133 of 181 functions (73%)
+within scope: 133 of 133 (100%)
 ```
 
 The gap between 181 and 133 is hardware namespaces that will never exist in a
@@ -670,7 +670,11 @@ The number isn't a guess: `gen-coverage.mts` runs the real runtime, captures
 the list of bindings, and checks it against the spec extracted from the
 firmware's annotations.
 
-Missing: `audio.play` — playing audio files.
+Every in-scope binding is implemented. Audio files play through the speaker
+(`SpeakerAudio`, a WebAudio counterpart of the firmware's `AudioPlayer`): the
+browser itself decodes WAV, MP3, AAC and FLAC. `.mod` still loads exactly as on
+hardware, but stays silent for now — the browser has no tracker decoder; a MOD
+player in the browser is a separate step.
 
 ---
 

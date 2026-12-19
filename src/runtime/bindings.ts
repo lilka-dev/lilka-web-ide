@@ -37,17 +37,44 @@ export interface ToneEvent {
     size: number;
 }
 
+/**
+ * Формати динаміка за розширенням — рівно ті п'ять, що їх читає прошивка
+ * (`lualilka_resources_loadAudio`). `.ogg` сюди не входить навмисно: прошивка
+ * його не читає, тож і емулятор відхиляє — збіг із залізом важливіший за те,
+ * що браузер ogg міг би.
+ */
+const AUDIO_TYPES: ReadonlyArray<readonly [string, string]> = [
+    ['.mod', 'mod'],
+    ['.wav', 'wav'],
+    ['.mp3', 'mp3'],
+    ['.aac', 'aac'],
+    ['.flac', 'flac'],
+];
+
+/** Динамік. Команди — у головний потік; стан, який Lua читає синхронно, — тут. */
+export interface AudioHooks {
+    play(bytes: Uint8Array, format: string): void;
+    stop(): void;
+    pause(): void;
+    resume(): void;
+    setVolume(volume: number): void;
+    getVolume(): number;
+    isPlaying(): boolean;
+}
+
 export interface BindingHooks {
     print(text: string): void;
     now(): number;
     sleepMs(ms: number): void;
     running(): boolean;
-    /** Звук іде в головний потік: у воркері WebAudio недоступний. */
     /** Синхронний HTTP-запит. Без транспорту — як Лілка без WiFi. */
     http?(request: HttpRequest): HttpOutcome;
     /** Запит не відбувся. Пояснення показує інтерфейс: це текст для людини, а не для скрипта. */
     networkBlocked?(url: string): void;
+    /** Зумер іде в головний потік: у воркері WebAudio недоступний. */
     sound(event: { kind: 'tone'; frequency: number; durationMs: number | null } | { kind: 'melody'; tones: ToneEvent[]; tempo: number } | { kind: 'stop' }): void;
+    /** Динамік: відтворення файлів (WebAudio в головному потоці). */
+    audio: AudioHooks;
 }
 
 export interface BindingsResult {
@@ -68,12 +95,31 @@ export function createBindings(device: LilkaDevice, hooks: BindingHooks): Bindin
         return fn;
     };
 
-    /** Заглушка з чесним повідомленням замість мовчазної нічого-не-роблячої. */
-    const stub = (name: string, why: string) => {
-        stubs.add(name);
-        return () => {
-            throw new Error(`${name}: ${why}`);
-        };
+    /**
+     * Завантажені аудіо: числовий дескриптор -> байти й тип. Аналог реєстру
+     * зображень, але простіший — відтворює головний потік, тут лише зберігання.
+     */
+    const audioResources = new Map<number, { bytes: Uint8Array; type: string }>();
+    let nextAudioId = 1;
+
+    /** Тип аудіо за розширенням, або null для нечитаного формату. */
+    const audioTypeByExtension = (path: string): string | null => {
+        const lower = path.toLowerCase();
+        for (const [ext, type] of AUDIO_TYPES) if (lower.endsWith(ext)) return type;
+        return null;
+    };
+
+    /**
+     * Дістає ресурс, отриманий з resources.load_audio. Прошивка перевіряє, що
+     * в таблиці лежить вказівник на Sound (інакше K_S_LUA_AUDIO_INVALID_RESOURCE);
+     * тут — наш числовий дескриптор, і чужа таблиця дає ту саму помилку.
+     */
+    const audioResourceOf = (resource: unknown): { bytes: Uint8Array; type: string } => {
+        const id =
+            typeof resource === 'number' ? resource : (resource as { pointer?: number } | null)?.pointer;
+        const sound = typeof id === 'number' ? audioResources.get(id) : undefined;
+        if (!sound) throw new Error('audio.play очікує ресурс, отриманий з resources.load_audio');
+        return sound;
     };
 
     const fb = () => device.canvas;
@@ -361,14 +407,29 @@ export function createBindings(device: LilkaDevice, hooks: BindingHooks): Bindin
             device.writeFile(device.resolveResourcePath(path), encoder.encode(content));
         }),
         /**
-         * Заглушка звуку.
+         * Завантаження аудіофайлу в пам'ять.
          *
-         * `data.lua` в астероїдах викликає її ще при завантаженні, тож без
-         * неї гра не запускається взагалі. Повертає дескриптор, який нічим
-         * не є: `audio.play` поки теж заглушка, а гра типово грає через
-         * зумер.
+         * Порт `lualilka_resources_loadAudio`: формат визначається ЛИШЕ за
+         * розширенням (не за вмістом), і будь-яке інше, крім п'яти читаних, дає
+         * помилку одразу — ще до відтворення. Форма результату та сама, що й у
+         * прошивці: { size, type, pointer }. `pointer` тут — числовий дескриптор
+         * у реєстрі, бо справжніх вказівників на Sound у браузері немає.
          */
-        load_audio: impl('resources.load_audio', (path: string) => ({ id: 0, path: String(path) })),
+        load_audio: impl('resources.load_audio', (path: string) => {
+            const full = device.resolveResourcePath(String(path));
+            const type = audioTypeByExtension(full);
+            if (!type) {
+                throw new Error(
+                    `Непідтримуваний формат аудіо: ${full} (читаються лише .mod, .wav, .mp3, .aac, .flac)`,
+                );
+            }
+            const bytes = device.vfs.read(full);
+            if (!bytes) throw new Error(`Не вдалося відкрити файл ${full}`);
+            if (bytes.length === 0) throw new Error(`Аудіофайл порожній: ${full}`);
+            const id = nextAudioId++;
+            audioResources.set(id, { bytes, type });
+            return { size: bytes.length, type, pointer: id };
+        }),
 
         /**
          * Звільнення зображення. На залізі це справді важливо — пам'яті
@@ -744,24 +805,31 @@ export function createBindings(device: LilkaDevice, hooks: BindingHooks): Bindin
     };
 
     /**
-     * Аудіо. Відтворення файлів поки заглушка.
+     * Динамік — відтворення аудіофайлів.
      *
-     * `get_volume` повертає не «гучність 0–100», а `AudioPlayer::gain` —
-     * float, який дорівнює -1, доки нічого не відтворювалося, і скидається в
-     * -1 при `cleanup()`. `set_volume` лише надсилає команду задачі плеєра,
-     * а без відтворення задачі немає, і команда нікуди не йде
-     * (`AudioPlayer::setGain`). Отже без звуку get_volume на залізі завжди
-     * -1.0 — перевірено на справжній Лілці.
+     * Команди виконує головний потік (`SpeakerAudio`): WebAudio у воркері немає.
+     * Синхронний стан, який читає Lua, тримає рантайм (`hooks.audio`), бо він
+     * має бути готовий у ту саму мить, що й виклик, — як поля задачі плеєра:
+     *   - `get_volume` повертає `AudioPlayer::gain` — коефіцієнт, а не 0–100.
+     *     Він -1, доки нічого не грало (перевірено на залізі); дробовить його
+     *     вже преамбула через `+ 0.0`;
+     *   - `set_volume` без відтворення нічого не змінює, бо на залізі команда
+     *     йде лише живій задачі плеєра;
+     *   - `is_playing` стає false і на паузі (`playing && !finished && !paused`).
+     * Монофонічність, обрив попереднього треку й діапазон 0..4 забезпечує шар
+     * нижче — рівно як `AudioPlayer`.
      */
-    const audioGain = -1;
     const audio = {
-        play: stub('audio.play', 'відтворення файлів потребує файлової системи'),
-        stop: impl('audio.stop', () => hooks.sound({ kind: 'stop' })),
-        pause: impl('audio.pause', () => hooks.sound({ kind: 'stop' })),
-        resume: impl('audio.resume', () => {}),
-        is_playing: impl('audio.is_playing', () => false),
-        get_volume: impl('audio.get_volume', () => audioGain),
-        set_volume: impl('audio.set_volume', () => {}),
+        play: impl('audio.play', (resource: unknown) => {
+            const sound = audioResourceOf(resource);
+            hooks.audio.play(sound.bytes, sound.type);
+        }),
+        stop: impl('audio.stop', () => hooks.audio.stop()),
+        pause: impl('audio.pause', () => hooks.audio.pause()),
+        resume: impl('audio.resume', () => hooks.audio.resume()),
+        is_playing: impl('audio.is_playing', () => hooks.audio.isPlaying()),
+        get_volume: impl('audio.get_volume', () => hooks.audio.getVolume()),
+        set_volume: impl('audio.set_volume', (volume: number) => hooks.audio.setVolume(Number(volume))),
     };
 
     /**

@@ -15,7 +15,7 @@
 import { LuaFactory } from 'wasmoon';
 import type LuaEngine from 'wasmoon/dist/engine';
 import type { FontJson } from '../emulator/font.ts';
-import { CTRL, type SharedMemory } from './shared.ts';
+import { CTRL, type SharedMemory, type AudioEvent } from './shared.ts';
 import { LilkaDevice } from './device.ts';
 import { createBindings, LuaExit, type BindingHooks } from './bindings.ts';
 import { PRELUDE } from './prelude.lua.ts';
@@ -34,6 +34,8 @@ export interface RuntimeOptions {
     onFileWrite?: (path: string, data: Uint8Array) => void;
     /** Звук іде назовні: у воркері WebAudio немає. Необов'язковий — під Node звуку просто не буде. */
     onSound?: BindingHooks['sound'];
+    /** Динамік (відтворення файлів) іде назовні так само. Під Node звуку немає. */
+    onAudio?: (event: AudioEvent) => void;
     /** Мережа для `http.execute`. Немає — запити завершуються кодом -1, як на Лілці без WiFi. */
     httpTransport?: HttpTransport;
     /** Запит http.execute не дістався сервера — інтерфейс пояснить чому. */
@@ -51,6 +53,10 @@ export class LuaRuntime {
     private readonly options: RuntimeOptions;
     private readonly startedAt = Date.now();
     private coverage: { implemented: string[]; stubs: string[] } = { implemented: [], stubs: [] };
+    /** Gain плеєра динаміка, -1 до першого відтворення (як `AudioPlayer::gain`). */
+    private audioGain = -1;
+    /** Чи стоїть динамік на паузі. */
+    private audioPaused = false;
 
     constructor(options: RuntimeOptions) {
         this.options = options;
@@ -78,6 +84,51 @@ export class LuaRuntime {
             sleepMs: (ms) => this.sleep(ms),
             running: () => Atomics.load(control, CTRL.RUNNING) === 1,
             sound: (event) => this.options.onSound?.(event),
+            /**
+             * Динамік. Команди йдуть у головний потік, а стан, який Lua читає
+             * синхронно (`is_playing`, `get_volume`), живе тут і в спільній
+             * пам'яті — рівно як поля `playing`/`gain` задачі плеєра в прошивці.
+             */
+            audio: {
+                play: (bytes, format) => {
+                    // Перший play бере системну гучність: gain = getVolume()/100,
+                    // а системна за замовчуванням 100 (LILKA_SOUND_NVS_DEFAULT_VOLUME)
+                    if (this.audioGain < 0) this.audioGain = 1;
+                    this.audioPaused = false;
+                    // playing вмикається синхронно, як у AudioPlayer::play
+                    Atomics.store(control, CTRL.AUDIO_ACTIVE, 1);
+                    this.options.onAudio?.({ kind: 'play', bytes, format, gain: this.audioGain });
+                },
+                stop: () => {
+                    // stopInternal() не чіпає gain — лишаємо його теж
+                    Atomics.store(control, CTRL.AUDIO_ACTIVE, 0);
+                    this.audioPaused = false;
+                    this.options.onAudio?.({ kind: 'stop' });
+                },
+                pause: () => {
+                    // pause() у прошивці діє лише поки грає й не на паузі
+                    if (Atomics.load(control, CTRL.AUDIO_ACTIVE) === 1 && !this.audioPaused) {
+                        this.audioPaused = true;
+                        this.options.onAudio?.({ kind: 'pause' });
+                    }
+                },
+                resume: () => {
+                    if (this.audioPaused) {
+                        this.audioPaused = false;
+                        this.options.onAudio?.({ kind: 'resume' });
+                    }
+                },
+                setVolume: (volume) => {
+                    // setGain шле команду задачі лише поки вона жива (!finished):
+                    // без відтворення gain не змінюється й лишається -1
+                    if (Atomics.load(control, CTRL.AUDIO_ACTIVE) === 1) {
+                        this.audioGain = Math.min(4, Math.max(0, volume));
+                        this.options.onAudio?.({ kind: 'gain', gain: this.audioGain });
+                    }
+                },
+                getVolume: () => this.audioGain,
+                isPlaying: () => Atomics.load(control, CTRL.AUDIO_ACTIVE) === 1 && !this.audioPaused,
+            },
             networkBlocked: (url) => this.options.onNetworkBlocked?.(url),
             http: (request) => {
                 const transport = this.options.httpTransport;
@@ -143,6 +194,13 @@ export class LuaRuntime {
 
         // Натискання, зроблені до запуску, програмі не належать
         device.resetButtons();
+
+        // Динамік теж належить програмі: новий запуск починає з тиші й gain -1,
+        // як cleanup() плеєра на виході з Lua-застосунку. Фактичне відтворення
+        // попереднього запуску глушить головний потік на події 'finished'.
+        this.audioGain = -1;
+        this.audioPaused = false;
+        Atomics.store(control, CTRL.AUDIO_ACTIVE, 0);
 
         // Стан читається перед скриптом — як у LuaFileRunnerApp::run(), де
         // lualilka_state_load викликається ще до luaL_loadfile. Раніше це
